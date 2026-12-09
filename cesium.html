@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Ulaanbaatar 3D — Photorealistic</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <script src="https://cesium.com/downloads/cesiumjs/releases/1.124/Build/Cesium/Cesium.js"></script>
+  <link href="https://cesium.com/downloads/cesiumjs/releases/1.124/Build/Cesium/Widgets/widgets.css" rel="stylesheet" />
+  <script src="building-info.js"></script>
+  <style>
+    html, body, #viewer { margin: 0; height: 100%; overflow: hidden; }
+    #panel {
+      position: absolute; top: 12px; left: 12px; z-index: 10; width: 230px;
+      background: rgba(20, 24, 32, 0.88); color: #fff; padding: 10px 12px;
+      border-radius: 8px; font: 13px system-ui, sans-serif;
+    }
+    #panel h1 { font-size: 15px; margin: 0 0 8px; }
+    #panel button {
+      display: block; width: 100%; margin: 4px 0; padding: 6px 8px;
+      background: #2d3748; color: #fff; border: 0; border-radius: 5px;
+      cursor: pointer; text-align: left;
+    }
+    #panel button:hover { background: #4a5568; }
+    #panel input {
+      width: 100%; box-sizing: border-box; padding: 6px; margin: 4px 0;
+      border-radius: 5px; border: 1px solid #4a5568; background: #1a202c; color: #fff;
+    }
+    #status { color: #a0aec0; margin: 6px 0; font-size: 12px; }
+    #keybox.hidden { display: none; }
+    #popup {
+      position: absolute; z-index: 10; display: none; transform: translate(-50%, calc(-100% - 14px));
+      background: #fff; color: #1a202c; padding: 10px 12px; border-radius: 8px;
+      box-shadow: 0 4px 16px rgba(0,0,0,.3);
+    }
+    #popup::after {
+      content: ''; position: absolute; left: 50%; bottom: -7px; margin-left: -7px;
+      border: 7px solid transparent; border-bottom: 0; border-top-color: #fff;
+    }
+    #popup .close { position: absolute; top: 2px; right: 6px; cursor: pointer; color: #718096; }
+  </style>
+</head>
+<body>
+  <div id="viewer"></div>
+  <div id="popup"><span class="close" title="Close">×</span><div id="popup-body"></div></div>
+  <div id="panel">
+    <h1>Ulaanbaatar 3D</h1>
+    <div id="keybox">
+      <div>Google Maps API key (Map Tiles API):</div>
+      <input id="key" type="password" placeholder="Paste your key" autocomplete="off" />
+      <button id="useKey">Load photorealistic tiles</button>
+    </div>
+    <div id="status"></div>
+    <div id="places"></div>
+    <button id="orbit">⟳ Orbit</button>
+    <button id="forget">Forget saved key</button>
+  </div>
+
+  <script>
+    // Key is entered in the page and kept only in this browser's localStorage.
+    // Restrict it in Google Cloud Console: Map Tiles API only + HTTP referrer (e.g. http://localhost:8765/*).
+    const KEY_STORAGE = 'ub3d.googleMapsKey';
+    const statusEl = document.getElementById('status');
+    const setStatus = (t) => { statusEl.textContent = t; };
+
+    // Target heights are ellipsoidal metres (UB ground is ~1300 m).
+    const places = [
+      { name: 'Sükhbaatar Square',  lon: 106.9176, lat: 47.9189, h: 1320, heading: -20, pitch: -30, range: 700 },
+      { name: 'Gandan Monastery',   lon: 106.8945, lat: 47.9213, h: 1330, heading: 30,  pitch: -30, range: 500 },
+      { name: 'Zaisan Memorial',    lon: 106.9145, lat: 47.8836, h: 1420, heading: 0,   pitch: -20, range: 900 },
+      { name: 'City overview',      lon: 106.905,  lat: 47.915,  h: 1320, heading: -15, pitch: -25, range: 7000 },
+      { name: 'Bogd Khan Mountain', lon: 106.95,   lat: 47.84,   h: 1700, heading: 170, pitch: -15, range: 12000 },
+    ];
+
+    const viewer = new Cesium.Viewer('viewer', {
+      // No Cesium ion: use OSM imagery for the globe fallback
+      baseLayer: new Cesium.ImageryLayer(new Cesium.OpenStreetMapImageryProvider({
+        url: 'https://tile.openstreetmap.org/',
+      })),
+      baseLayerPicker: false,
+      geocoder: false,
+      timeline: false,
+      animation: false,
+      sceneModePicker: false,
+      navigationHelpButton: false,
+      homeButton: false,
+      infoBox: false,
+      selectionIndicator: false,
+    });
+    viewer.scene.skyAtmosphere.show = true;
+
+    let current = places[0];
+    function flyTo(p, duration = 3) {
+      stopOrbit();
+      current = p;
+      const center = Cesium.Cartesian3.fromDegrees(p.lon, p.lat, p.h);
+      viewer.camera.flyToBoundingSphere(new Cesium.BoundingSphere(center, 1), {
+        offset: new Cesium.HeadingPitchRange(
+          Cesium.Math.toRadians(p.heading), Cesium.Math.toRadians(p.pitch), p.range),
+        duration,
+      });
+    }
+
+    async function loadPhotorealistic(key) {
+      setStatus('Loading Google Photorealistic 3D Tiles…');
+      try {
+        Cesium.GoogleMaps.defaultApiKey = key;
+        const tileset = await Cesium.createGooglePhotorealistic3DTileset();
+        viewer.scene.primitives.add(tileset);
+        viewer.scene.globe.show = false; // tiles include their own terrain
+        tileset.tileFailed.addEventListener((e) => {
+          console.warn('Tile failed', e.message);
+        });
+        localStorage.setItem(KEY_STORAGE, key);
+        document.getElementById('keybox').classList.add('hidden');
+        setStatus('Photorealistic tiles loaded.');
+      } catch (err) {
+        console.error(err);
+        setStatus('Failed to load tiles — check the key and that Map Tiles API is enabled.');
+      }
+    }
+
+    document.getElementById('useKey').onclick = () => {
+      const k = document.getElementById('key').value.trim();
+      if (k) loadPhotorealistic(k);
+    };
+    document.getElementById('forget').onclick = () => {
+      localStorage.removeItem(KEY_STORAGE);
+      location.reload();
+    };
+
+    const box = document.getElementById('places');
+    places.forEach((p) => {
+      const b = document.createElement('button');
+      b.textContent = p.name;
+      b.onclick = () => flyTo(p);
+      box.appendChild(b);
+    });
+
+    // Orbit around the current landmark
+    let orbitHeading = null;
+    function stopOrbit() {
+      if (orbitHeading === null) return;
+      orbitHeading = null;
+      viewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
+    }
+    viewer.clock.onTick.addEventListener(() => {
+      if (orbitHeading === null) return;
+      orbitHeading += 0.002;
+      const p = current;
+      viewer.camera.lookAt(
+        Cesium.Cartesian3.fromDegrees(p.lon, p.lat, p.h),
+        new Cesium.HeadingPitchRange(orbitHeading, Cesium.Math.toRadians(p.pitch), p.range));
+    });
+    document.getElementById('orbit').onclick = () => {
+      if (orbitHeading !== null) return stopOrbit();
+      orbitHeading = Cesium.Math.toRadians(current.heading);
+    };
+    viewer.screenSpaceEventHandler.setInputAction(stopOrbit, Cesium.ScreenSpaceEventType.LEFT_DOWN);
+
+    // Click → OSM building info. Google tiles are one mesh with no per-building data,
+    // so we take the clicked ground/roof position and look it up in OpenStreetMap.
+    const popupEl = document.getElementById('popup');
+    const popupBody = document.getElementById('popup-body');
+    let popupPos = null;
+    let clickSeq = 0;
+    const marker = viewer.entities.add({
+      show: false,
+      point: { pixelSize: 10, color: Cesium.Color.ORANGE, outlineColor: Cesium.Color.WHITE,
+               outlineWidth: 2, disableDepthTestDistance: Number.POSITIVE_INFINITY },
+    });
+
+    function hidePopup() { popupEl.style.display = 'none'; popupPos = null; marker.show = false; }
+    popupEl.querySelector('.close').onclick = hidePopup;
+
+    // Keep the popup pinned to its 3D position as the camera moves
+    viewer.scene.postRender.addEventListener(() => {
+      if (!popupPos) return;
+      const p = Cesium.SceneTransforms.worldToWindowCoordinates(viewer.scene, popupPos);
+      if (!p) { popupEl.style.display = 'none'; return; }
+      popupEl.style.display = 'block';
+      popupEl.style.left = p.x + 'px';
+      popupEl.style.top = p.y + 'px';
+    });
+
+    viewer.screenSpaceEventHandler.setInputAction(async (click) => {
+      const scene = viewer.scene;
+      let pos = scene.pickPositionSupported ? scene.pickPosition(click.position) : undefined;
+      if (!Cesium.defined(pos) && scene.globe.show) {
+        pos = viewer.camera.pickEllipsoid(click.position, scene.globe.ellipsoid);
+      }
+      if (!Cesium.defined(pos)) return;
+
+      const c = Cesium.Cartographic.fromCartesian(pos);
+      const lat = Cesium.Math.toDegrees(c.latitude), lon = Cesium.Math.toDegrees(c.longitude);
+      popupPos = pos;
+      marker.position = pos;
+      marker.show = true;
+      popupBody.replaceChildren(renderLoading());
+
+      const seq = ++clickSeq;
+      try {
+        const info = await fetchBuildingInfo(lat, lon);
+        if (seq === clickSeq) popupBody.replaceChildren(renderBuildingInfo(info));
+      } catch (err) {
+        if (seq === clickSeq) popupBody.replaceChildren(renderError(err));
+      }
+    }, Cesium.ScreenSpaceEventType.LEFT_CLICK);
+
+    flyTo(places[0], 0);
+    const saved = localStorage.getItem(KEY_STORAGE);
+    if (saved) loadPhotorealistic(saved);
+    else setStatus('No key yet: showing a flat OSM globe.');
+  </script>
+</body>
+</html>

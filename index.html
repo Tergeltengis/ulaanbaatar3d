@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Ulaanbaatar 3D</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <link href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" rel="stylesheet" />
+  <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+  <script src="building-info.js"></script>
+  <style>
+    html, body, #map { margin: 0; height: 100%; }
+    #panel {
+      position: absolute; top: 12px; left: 12px; z-index: 1;
+      background: rgba(20, 24, 32, 0.85); color: #fff; padding: 10px 12px;
+      border-radius: 8px; font: 13px system-ui, sans-serif;
+    }
+    #panel h1 { font-size: 15px; margin: 0 0 8px; }
+    #panel button {
+      display: block; width: 100%; margin: 4px 0; padding: 6px 8px;
+      background: #2d3748; color: #fff; border: 0; border-radius: 5px;
+      cursor: pointer; text-align: left;
+    }
+    #panel button:hover { background: #4a5568; }
+    #panel small { color: #a0aec0; }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+  <div id="panel">
+    <h1>Ulaanbaatar 3D</h1>
+    <div id="places"></div>
+    <button id="orbit">⟳ Orbit</button>
+    <small>Click a building for info · Right-drag to tilt &amp; rotate</small>
+  </div>
+
+  <script>
+    const places = [
+      { name: 'Sükhbaatar Square', center: [106.9176, 47.9189], zoom: 16.5, pitch: 65, bearing: -20 },
+      { name: 'Gandan Monastery',  center: [106.8945, 47.9213], zoom: 16.5, pitch: 60, bearing: 30 },
+      { name: 'Zaisan Memorial',   center: [106.9145, 47.8836], zoom: 15.5, pitch: 70, bearing: 0 },
+      { name: 'City overview',     center: [106.905, 47.915],   zoom: 12.8, pitch: 60, bearing: -15 },
+      { name: 'Bogd Khan Mountain',center: [106.95, 47.84],     zoom: 12,   pitch: 75, bearing: 170 },
+    ];
+
+    const map = new maplibregl.Map({
+      container: 'map',
+      // Free vector tiles (OpenStreetMap data), no API key
+      style: 'https://tiles.openfreemap.org/styles/liberty',
+      center: places[0].center,
+      zoom: places[0].zoom,
+      pitch: places[0].pitch,
+      bearing: places[0].bearing,
+      maxPitch: 85,
+      antialias: true,
+    });
+    map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }));
+
+    map.on('load', () => {
+      // Terrain: free AWS Terrarium elevation tiles
+      map.addSource('dem', {
+        type: 'raster-dem',
+        tiles: ['https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png'],
+        encoding: 'terrarium',
+        tileSize: 256,
+        maxzoom: 14,
+        attribution: 'Elevation: Mapzen / AWS Terrain Tiles',
+      });
+      map.setTerrain({ source: 'dem', exaggeration: 1.3 });
+      map.addLayer({ id: 'hillshade', type: 'hillshade', source: 'dem',
+        paint: { 'hillshade-exaggeration': 0.4 } }, 'building');
+
+      map.setSky?.({ 'sky-color': '#88b4e6', 'horizon-color': '#dfe9f3', 'sky-horizon-blend': 0.6 });
+
+      // Replace the style's flat buildings with our own extrusions
+      if (map.getLayer('building-3d')) map.removeLayer('building-3d');
+      map.addLayer({
+        id: 'ub-buildings',
+        type: 'fill-extrusion',
+        source: 'openmaptiles',
+        'source-layer': 'building',
+        minzoom: 13,
+        paint: {
+          'fill-extrusion-height': ['coalesce', ['get', 'render_height'], 8],
+          'fill-extrusion-base': ['coalesce', ['get', 'render_min_height'], 0],
+          'fill-extrusion-color': [
+            'interpolate', ['linear'], ['coalesce', ['get', 'render_height'], 8],
+            0, '#d8d2c4', 20, '#c2b8a3', 50, '#8fa3bf', 120, '#4a6fa5',
+          ],
+          'fill-extrusion-opacity': 0.92,
+        },
+      });
+
+      // Highlight for the clicked building
+      map.addSource('selected', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+      map.addLayer({
+        id: 'ub-selected',
+        type: 'fill-extrusion',
+        source: 'selected',
+        paint: {
+          'fill-extrusion-height': ['+', ['get', 'h'], 0.5],
+          'fill-extrusion-base': ['get', 'base'],
+          'fill-extrusion-color': '#f6ad55',
+          'fill-extrusion-opacity': 0.95,
+        },
+      });
+    });
+
+    // Click a building → highlight + OSM details
+    const popup = new maplibregl.Popup({ maxWidth: '280px' });
+    let clickSeq = 0;
+    map.on('click', 'ub-buildings', async (e) => {
+      const f = e.features[0];
+      const h = f.properties.render_height ?? 8;
+      map.getSource('selected').setData({
+        type: 'Feature', geometry: f.geometry,
+        properties: { h, base: f.properties.render_min_height ?? 0 },
+      });
+      popup.setLngLat(e.lngLat).setDOMContent(renderLoading()).addTo(map);
+
+      const seq = ++clickSeq;
+      try {
+        const info = await fetchBuildingInfo(e.lngLat.lat, e.lngLat.lng);
+        if (seq === clickSeq) popup.setDOMContent(renderBuildingInfo(info, { height: h }));
+      } catch (err) {
+        if (seq === clickSeq) popup.setDOMContent(renderError(err));
+      }
+    });
+    popup.on('close', () => map.getSource('selected')?.setData({ type: 'FeatureCollection', features: [] }));
+    map.on('mouseenter', 'ub-buildings', () => { map.getCanvas().style.cursor = 'pointer'; });
+    map.on('mouseleave', 'ub-buildings', () => { map.getCanvas().style.cursor = ''; });
+
+    // Landmark buttons
+    const box = document.getElementById('places');
+    places.forEach(p => {
+      const b = document.createElement('button');
+      b.textContent = p.name;
+      b.onclick = () => { stopOrbit(); map.flyTo({ ...p, duration: 4000, essential: true }); };
+      box.appendChild(b);
+    });
+
+    // Slow orbit
+    let orbiting = false;
+    function step() {
+      if (!orbiting) return;
+      map.rotateTo((map.getBearing() + 0.15) % 360, { duration: 0 });
+      requestAnimationFrame(step);
+    }
+    function stopOrbit() { orbiting = false; }
+    document.getElementById('orbit').onclick = () => { orbiting = !orbiting; step(); };
+    map.on('mousedown', stopOrbit);
+    map.on('touchstart', stopOrbit);
+  </script>
+</body>
+</html>
