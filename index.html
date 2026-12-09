@@ -108,19 +108,45 @@
     // Click a building → highlight + OSM details
     const popup = new maplibregl.Popup({ maxWidth: '280px' });
     let clickSeq = 0;
+    // The vector tiles store all same-height buildings of a tile as ONE MultiPolygon
+    // feature, so pick out just the polygon that was clicked.
+    function pickPolygon(geom, lng, lat) {
+      const polys = geom.type === 'Polygon' ? [geom.coordinates] : geom.coordinates;
+      let poly = polys.find((p) => pointInPolygon(lng, lat, p));
+      let inside = !!poly;
+      if (!poly) {
+        // In a tilted view, clicking a tall building's wall or roof gives the ground
+        // point behind it, so fall back to the polygon with the nearest centre.
+        let best = Infinity;
+        for (const p of polys) {
+          const [cx, cy] = ringCenter(p[0]);
+          const d = (cx - lng) ** 2 + (cy - lat) ** 2;
+          if (d < best) { best = d; poly = p; }
+        }
+      }
+      // A point inside the footprint, used for the OSM lookup
+      let [qx, qy] = inside ? [lng, lat] : ringCenter(poly[0]);
+      if (!pointInPolygon(qx, qy, poly)) [qx, qy] = poly[0][0];
+      return { geometry: { type: 'Polygon', coordinates: poly }, lng: qx, lat: qy };
+    }
+
     map.on('click', 'ub-buildings', async (e) => {
       const f = e.features[0];
       const h = f.properties.render_height ?? 8;
-      map.getSource('selected').setData({
-        type: 'Feature', geometry: f.geometry,
-        properties: { h, base: f.properties.render_min_height ?? 0 },
-      });
+      const props = { h, base: f.properties.render_min_height ?? 0 };
+      const picked = pickPolygon(f.geometry, e.lngLat.lng, e.lngLat.lat);
+      map.getSource('selected').setData({ type: 'Feature', geometry: picked.geometry, properties: props });
       popup.setLngLat(e.lngLat).setDOMContent(renderLoading()).addTo(map);
 
       const seq = ++clickSeq;
       try {
-        const info = await fetchBuildingInfo(e.lngLat.lat, e.lngLat.lng);
-        if (seq === clickSeq) popup.setDOMContent(renderBuildingInfo(info, { height: h }));
+        const info = await fetchBuildingInfo(picked.lat, picked.lng);
+        if (seq !== clickSeq) return;
+        popup.setDOMContent(renderBuildingInfo(info, { height: h }));
+        // Swap in the exact OSM footprint so the highlight matches the info shown
+        if (info?.contains) {
+          map.getSource('selected').setData({ type: 'Feature', geometry: info.geometry, properties: props });
+        }
       } catch (err) {
         if (seq === clickSeq) popup.setDOMContent(renderError(err));
       }

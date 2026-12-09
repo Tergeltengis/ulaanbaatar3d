@@ -37,7 +37,11 @@ async function overpassQuery(q) {
 
 const buildingCache = new Map();
 
-/** Returns { id, type, tags, distance } for the nearest building within ~25 m, or null. */
+/**
+ * Returns the OSM building whose footprint contains the point (smallest one if nested);
+ * if none contains it, the one with the nearest centre within ~25 m. Or null.
+ * Result: { id, type, tags, contains, distance, geometry } (geometry = GeoJSON footprint).
+ */
 async function fetchBuildingInfo(lat, lon) {
   const cacheKey = `${lat.toFixed(5)},${lon.toFixed(5)}`;
   if (buildingCache.has(cacheKey)) return buildingCache.get(cacheKey);
@@ -45,17 +49,109 @@ async function fetchBuildingInfo(lat, lon) {
   const q = `[out:json][timeout:15];
     (way(around:25,${lat},${lon})["building"];
      relation(around:25,${lat},${lon})["building"];);
-    out tags center;`;
+    out geom;`; // not "out tags geom": that drops relation members (multipolygon shapes)
   const json = await overpassQuery(q);
 
-  let best = null;
+  let inside = null, nearest = null;
   for (const el of json.elements || []) {
-    if (!el.center) continue;
-    const d = distanceMeters(lat, lon, el.center.lat, el.center.lon);
-    if (!best || d < best.distance) best = { id: el.id, type: el.type, tags: el.tags || {}, distance: d };
+    const { outers, inners } = buildingRings(el);
+    if (!outers.length) continue;
+    const base = { id: el.id, type: el.type, tags: el.tags || {}, geometry: ringsToGeoJSON(outers, inners) };
+
+    const hit = outers.find((r) => pointInRing(lon, lat, r));
+    const inHole = inners.some((r) => pointInRing(lon, lat, r));
+    if (hit && !inHole) {
+      const area = ringArea(hit);
+      if (!inside || area < inside.area) inside = { ...base, contains: true, distance: 0, area };
+      continue;
+    }
+    const [clon, clat] = ringCenter(outers[0]);
+    const d = distanceMeters(lat, lon, clat, clon);
+    if (!nearest || d < nearest.distance) nearest = { ...base, contains: false, distance: d };
   }
+  const best = inside || nearest;
   buildingCache.set(cacheKey, best);
   return best;
+}
+
+// --- geometry helpers (coordinates as [lon, lat]) ---
+
+/** Outer and inner (courtyard) rings of an Overpass way/relation returned with `out geom`. */
+function buildingRings(el) {
+  const toLine = (pts) => pts.map((p) => [p.lon, p.lat]);
+  if (el.type === 'way' && el.geometry) return { outers: [toLine(el.geometry)], inners: [] };
+  if (el.type === 'relation' && el.members) {
+    const lines = (role) => el.members
+      .filter((m) => m.type === 'way' && m.geometry && (m.role || 'outer') === role)
+      .map((m) => toLine(m.geometry));
+    return { outers: joinRings(lines('outer')), inners: joinRings(lines('inner')) };
+  }
+  return { outers: [], inners: [] };
+}
+
+const samePt = (a, b) => a[0] === b[0] && a[1] === b[1];
+
+/** Multipolygon rings may be split across several ways: join them end to end. */
+function joinRings(lines) {
+  const rings = [];
+  const open = lines.filter((l) => l.length > 1);
+  while (open.length) {
+    let ring = open.shift();
+    let grew = true;
+    while (!samePt(ring[0], ring[ring.length - 1]) && grew) {
+      grew = false;
+      for (let i = 0; i < open.length; i++) {
+        const l = open[i], end = ring[ring.length - 1];
+        if (samePt(end, l[0])) ring = ring.concat(l.slice(1));
+        else if (samePt(end, l[l.length - 1])) ring = ring.concat(l.slice(0, -1).reverse());
+        else continue;
+        open.splice(i, 1);
+        grew = true;
+        break;
+      }
+    }
+    if (ring.length > 2) rings.push(ring);
+  }
+  return rings;
+}
+
+function ringsToGeoJSON(outers, inners = []) {
+  const close = (r) => (samePt(r[0], r[r.length - 1]) ? r : [...r, r[0]]);
+  // Give each courtyard to the outer ring that contains it
+  const polys = outers.map((o) => [close(o)]);
+  for (const h of inners) {
+    const owner = polys.find((p) => pointInRing(h[0][0], h[0][1], p[0]));
+    if (owner) owner.push(close(h));
+  }
+  return polys.length === 1
+    ? { type: 'Polygon', coordinates: polys[0] }
+    : { type: 'MultiPolygon', coordinates: polys };
+}
+
+function pointInRing(x, y, ring) {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [xi, yi] = ring[i], [xj, yj] = ring[j];
+    if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
+
+/** polygon = [outerRing, ...holes] */
+function pointInPolygon(x, y, polygon) {
+  return pointInRing(x, y, polygon[0]) && !polygon.slice(1).some((h) => pointInRing(x, y, h));
+}
+
+function ringArea(ring) {
+  let a = 0;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) a += (ring[j][0] + ring[i][0]) * (ring[j][1] - ring[i][1]);
+  return Math.abs(a / 2);
+}
+
+function ringCenter(ring) {
+  let x = 0, y = 0;
+  for (const [px, py] of ring) { x += px; y += py; }
+  return [x / ring.length, y / ring.length];
 }
 
 function distanceMeters(lat1, lon1, lat2, lon2) {
@@ -100,6 +196,13 @@ function renderBuildingInfo(info, extra = {}) {
     tr.insertCell().textContent = v;
   }
   if (table.rows.length) root.appendChild(table);
+
+  if (info && !info.contains) {
+    const note = document.createElement('div');
+    note.className = 'binfo-sub';
+    note.textContent = `Nearest OSM building (${Math.round(info.distance)} m away) — may not be the one clicked`;
+    root.appendChild(note);
+  }
 
   if (info) {
     const a = document.createElement('a');
