@@ -22,6 +22,7 @@
     }
     #panel button:hover { background: #4a5568; }
     #panel small { color: #a0aec0; }
+    .maplibregl-popup { z-index: 2; } /* above the panel */
   </style>
 </head>
 <body>
@@ -52,6 +53,7 @@
       bearing: places[0].bearing,
       maxPitch: 85,
       antialias: true,
+      hash: true, // #zoom/lat/lng/bearing/pitch in the URL: shareable views
     });
     map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }));
 
@@ -103,53 +105,167 @@
           'fill-extrusion-opacity': 0.95,
         },
       });
+
+      // House numbers (in the tiles, but the Liberty style doesn't draw them), like osm.org
+      map.addLayer({
+        id: 'ub-housenumbers',
+        type: 'symbol',
+        source: 'openmaptiles',
+        'source-layer': 'housenumber',
+        minzoom: 17,
+        layout: {
+          'text-field': ['get', 'housenumber'],
+          'text-font': ['Noto Sans Regular'],
+          'text-size': 11,
+        },
+        paint: {
+          'text-color': '#4a5568',
+          'text-halo-color': 'rgba(255,255,255,0.8)',
+          'text-halo-width': 1,
+        },
+      });
+
+      // Building name labels from the exported OSM data (tiles carry no building names)
+      loadLocalData().then(({ buildings }) => {
+        map.addSource('ub-names', {
+          type: 'geojson',
+          data: {
+            type: 'FeatureCollection',
+            features: buildings.features.map((f) => ({
+              type: 'Feature',
+              geometry: { type: 'Point', coordinates: f.properties.label },
+              properties: { name: f.properties.name, levels: Number(f.properties['building:levels']) || 0 },
+            })),
+          },
+        });
+        map.addLayer({
+          id: 'ub-names',
+          type: 'symbol',
+          source: 'ub-names',
+          minzoom: 15,
+          layout: {
+            'text-field': ['get', 'name'],
+            'text-font': ['Noto Sans Regular'],
+            'text-size': ['interpolate', ['linear'], ['zoom'], 15, 11, 18, 14],
+            'text-max-width': 9,
+            'symbol-sort-key': ['-', ['get', 'levels']], // taller buildings win label collisions
+          },
+          paint: {
+            'text-color': '#1a202c',
+            'text-halo-color': 'rgba(255,255,255,0.9)',
+            'text-halo-width': 1.5,
+          },
+        });
+      }).catch((err) => console.warn('Building names unavailable', err));
     });
 
     // Click a building → highlight + OSM details
     const popup = new maplibregl.Popup({ maxWidth: '280px' });
     let clickSeq = 0;
-    // The vector tiles store all same-height buildings of a tile as ONE MultiPolygon
-    // feature, so pick out just the polygon that was clicked.
-    function pickPolygon(geom, lng, lat) {
-      const polys = geom.type === 'Polygon' ? [geom.coordinates] : geom.coordinates;
-      let poly = polys.find((p) => pointInPolygon(lng, lat, p));
-      let inside = !!poly;
-      if (!poly) {
-        // In a tilted view, clicking a tall building's wall or roof gives the ground
-        // point behind it, so fall back to the polygon with the nearest centre.
-        let best = Infinity;
-        for (const p of polys) {
-          const [cx, cy] = ringCenter(p[0]);
-          const d = (cx - lng) ** 2 + (cy - lat) ** 2;
-          if (d < best) { best = d; poly = p; }
+    // Which building did the user click? Two problems:
+    //  - the vector tiles store all same-height buildings of a tile as ONE MultiPolygon, and
+    //  - in a tilted view the click's lngLat is the ground point BEHIND a tall building,
+    //    and MapLibre's feature order (per tile) doesn't say which is in front.
+    // So project every rendered footprint's base and roof to the screen with MapLibre's own
+    // 3D matrix (as it is drawn), keep those whose walls/roof cover the click, and take
+    // the one nearest the camera.
+    function pickBuilding(point) {
+      const t = map.transform; // pixelMatrix3D / locationCoordinate: MapLibre 4 internals (pinned 4.7.1)
+      const m = t.pixelMatrix3D;
+      if (!m || !t.locationCoordinate) return null;
+      const terrain = map.terrain;
+      const elevAt = (ll) => (terrain ? terrain.getElevationForLngLatZoom(new maplibregl.LngLat(ll[0], ll[1]), t.tileZoom) : 0);
+      const project = (ll, z) => {
+        const c = t.locationCoordinate(new maplibregl.LngLat(ll[0], ll[1]));
+        const x = c.x * t.worldSize, y = c.y * t.worldSize;
+        const w = m[3] * x + m[7] * y + m[11] * z + m[15];
+        return [(m[0] * x + m[4] * y + m[8] * z + m[12]) / w, (m[1] * x + m[5] * y + m[9] * z + m[13]) / w, w];
+      };
+      const px = point.x, py = point.y;
+      const g = map.unproject(point);
+      const approxElev = elevAt([g.lng, g.lat]);
+      const M = 30; // px margin for the rough pre-check (terrain height differences)
+
+      // MapLibre's own hit list for extrusions can miss tall buildings whose base is
+      // elsewhere on screen, so test every building currently rendered.
+      let best = null;
+      for (const f of map.queryRenderedFeatures({ layers: ['ub-buildings'] })) {
+        const h = f.properties.render_height ?? 8, b = f.properties.render_min_height ?? 0;
+        for (const poly of polygonsOf(f.geometry)) {
+          const ring = poly[0];
+          // Rough pre-check with one elevation for the whole view
+          let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, behind = false;
+          for (const ll of ring) {
+            for (const z of [approxElev + b, approxElev + h]) {
+              const [x, y, w] = project(ll, z);
+              if (w <= 0) { behind = true; break; }
+              x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+            }
+            if (behind) break;
+          }
+          if (behind || px < x0 - M || px > x1 + M || py < y0 - M || py > y1 + M) continue;
+
+          // Exact test at this building's terrain height: roof, base or any wall
+          const e = elevAt(ring[0]);
+          const base = ring.map((ll) => project(ll, e + b));
+          const roof = ring.map((ll) => project(ll, e + h));
+          let hit = pointInRing(px, py, roof) || pointInRing(px, py, base);
+          for (let i = 0, j = ring.length - 1; !hit && i < ring.length; j = i++) {
+            hit = pointInRing(px, py, [base[j], base[i], roof[i], roof[j]]);
+          }
+          if (!hit) continue;
+          const depth = Math.min(...base.map((p) => p[2]), ...roof.map((p) => p[2]));
+          if (!best || depth < best.depth) best = { depth, poly, h, b };
         }
       }
-      // A point inside the footprint, used for the OSM lookup
-      let [qx, qy] = inside ? [lng, lat] : ringCenter(poly[0]);
-      if (!pointInPolygon(qx, qy, poly)) [qx, qy] = poly[0][0];
-      return { geometry: { type: 'Polygon', coordinates: poly }, lng: qx, lat: qy };
+      if (!best) return null;
+
+      const [lng, lat] = interiorPoint(best.poly);
+      return { geometry: { type: 'Polygon', coordinates: best.poly }, props: { h: best.h, base: best.b }, lng, lat };
     }
 
-    map.on('click', 'ub-buildings', async (e) => {
-      const f = e.features[0];
-      const h = f.properties.render_height ?? 8;
-      const props = { h, base: f.properties.render_min_height ?? 0 };
-      const picked = pickPolygon(f.geometry, e.lngLat.lng, e.lngLat.lat);
+    if (new URLSearchParams(location.search).has('debug')) window.ubDebug = { map, pickBuilding };
+
+    // Listen to every map click, not just MapLibre's 'ub-buildings' layer hits:
+    // its hit test misses the walls of tall buildings whose base is lower on screen.
+    map.on('click', async (e) => {
+      if (!map.getLayer('ub-buildings')) return;
+      let picked = pickBuilding(e.point);
+      if (!picked) {
+        // Fallback if the projection test can't run: polygon containing the ground point
+        const f = map.queryRenderedFeatures(e.point, { layers: ['ub-buildings'] })[0];
+        if (!f) return; // not a building
+
+        const poly = polygonsOf(f.geometry).find((p) => pointInPolygon(e.lngLat.lng, e.lngLat.lat, p))
+          ?? polygonsOf(f.geometry)[0];
+        picked = {
+          geometry: { type: 'Polygon', coordinates: poly },
+          props: { h: f.properties.render_height ?? 8, base: f.properties.render_min_height ?? 0 },
+          lng: e.lngLat.lng, lat: e.lngLat.lat,
+        };
+      }
+      const props = picked.props, h = props.h;
+
+      // House number from the tiles' address points inside this footprint (instant)
+      const poly = picked.geometry.coordinates;
+      const hn = map.querySourceFeatures('openmaptiles', { sourceLayer: 'housenumber' })
+        .find((f) => f.geometry.type === 'Point' && pointInPolygon(f.geometry.coordinates[0], f.geometry.coordinates[1], poly))
+        ?.properties.housenumber;
       map.getSource('selected').setData({ type: 'Feature', geometry: picked.geometry, properties: props });
+      // e.lngLat projects back to the clicked pixel, so the popup appears where you clicked
       popup.setLngLat(e.lngLat).setDOMContent(renderLoading()).addTo(map);
 
       const seq = ++clickSeq;
-      try {
-        const info = await fetchBuildingInfo(picked.lat, picked.lng);
-        if (seq !== clickSeq) return;
-        popup.setDOMContent(renderBuildingInfo(info, { height: h }));
-        // Swap in the exact OSM footprint so the highlight matches the info shown
-        if (info?.contains) {
-          map.getSource('selected').setData({ type: 'Feature', geometry: info.geometry, properties: props });
-        }
-      } catch (err) {
-        if (seq === clickSeq) popup.setDOMContent(renderError(err));
-      }
+      await describeBuilding(picked.lat, picked.lng, {
+        footprint: picked.geometry,
+        height: h,
+        housenumber: hn,
+        render: (node) => {
+          // The highlight stays on the clicked tile shape: an OSM outline can be bigger
+          // (e.g. a building whose tower is a separate building:part).
+          if (seq === clickSeq) popup.setDOMContent(node);
+        },
+      });
     });
     popup.on('close', () => map.getSource('selected')?.setData({ type: 'FeatureCollection', features: [] }));
     map.on('mouseenter', 'ub-buildings', () => { map.getCanvas().style.cursor = 'pointer'; });

@@ -4,7 +4,16 @@ Ulaanbaatar in 3D in the browser. Static files, no build step.
 
 - `index.html`: MapLibre GL JS with OpenStreetMap 3D buildings (OpenFreeMap) and terrain (AWS Terrain Tiles). No API key needed.
 - `cesium.html`: CesiumJS with Google Photorealistic 3D Tiles. Paste your own Google Maps API key (Map Tiles API) into the page; it's stored only in your browser's localStorage. Without a key it falls back to a flat OSM globe.
-- `building-info.js`: click a building to look up its OpenStreetMap tags via public Overpass API servers (these can be slow or down).
+- `building-info.js`: click a building to see its name, floors, height, address and the named places inside it. Uses the local data first (instant); only buildings missing from it fall back to a live Overpass query, which can be slow or down.
+- `data/buildings.geojson`, `data/pois.geojson`: Ulaanbaatar's named buildings (~4,500) and named places like shops, offices and cafés (~9,000), exported from OpenStreetMap. The MapLibre page also shows the building names as map labels.
+
+## Refresh the OSM data
+
+```bash
+npm run data
+```
+
+Runs `scripts/fetch-osm-data.ts` (Node 23.6+ runs TypeScript directly) against public Overpass servers. Data © OpenStreetMap contributors, ODbL.
 
 ## Run
 

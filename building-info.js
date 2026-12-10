@@ -1,5 +1,93 @@
-// Shared: look up the OpenStreetMap building at a lat/lon via the public Overpass API
-// and render its tags. OSM tag values are untrusted, so everything goes through textContent.
+// Shared: find the OpenStreetMap building at a lat/lon and render its tags.
+// 1. Local data (data/*.geojson, exported by scripts/fetch-osm-data.ts): named buildings
+//    and named places. Instant, no network calls.
+// 2. Only for buildings not in the local data: a background Overpass lookup for address/levels.
+// OSM tag values are untrusted, so everything goes through textContent.
+
+// --- local data ---
+
+let localDataPromise = null;
+function loadLocalData() {
+  localDataPromise ??= Promise.all(
+    ['data/buildings.geojson', 'data/pois.geojson'].map((u) => fetch(u).then((r) => {
+      if (!r.ok) throw new Error(`${u}: ${r.status}`);
+      return r.json();
+    })),
+  ).then(([buildings, pois]) => {
+    for (const f of buildings.features) f.bbox = polygonsOf(f.geometry).reduce(extendBbox, null);
+    return { buildings, pois };
+  });
+  return localDataPromise;
+}
+
+const polygonsOf = (g) => (g.type === 'Polygon' ? [g.coordinates] : g.coordinates);
+function extendBbox(b, poly) {
+  for (const [x, y] of poly[0]) {
+    if (!b) b = [x, y, x, y];
+    else { b[0] = Math.min(b[0], x); b[1] = Math.min(b[1], y); b[2] = Math.max(b[2], x); b[3] = Math.max(b[3], y); }
+  }
+  return b;
+}
+const inBbox = (b, x, y) => b && x >= b[0] && x <= b[2] && y >= b[1] && y <= b[3];
+
+function featureToInfo(f) {
+  const [type, id] = f.properties.osm.split('/');
+  return { id: Number(id), type, tags: f.properties, contains: true, distance: 0, geometry: f.geometry };
+}
+
+/**
+ * Local lookup. `footprint` (optional GeoJSON Polygon of the clicked building) is used to
+ * find named places inside it. Returns { building: info|null, pois: [tags…] }.
+ */
+async function lookupLocal(lat, lon, footprint) {
+  const { buildings, pois } = await loadLocalData();
+  let hit = null, hitArea = Infinity;
+  for (const f of buildings.features) {
+    if (!inBbox(f.bbox, lon, lat)) continue;
+    for (const poly of polygonsOf(f.geometry)) {
+      if (!pointInPolygon(lon, lat, poly)) continue;
+      const area = ringArea(poly[0]);
+      if (area < hitArea) { hit = f; hitArea = area; }
+    }
+  }
+
+  // Named places inside the building (or within 10 m of the click if we have no outline)
+  const area = hit ? polygonsOf(hit.geometry) : footprint ? [footprint.coordinates] : null;
+  const areaBbox = area ? area.reduce(extendBbox, null) : null;
+  const inside = pois.features.filter((p) => {
+    const [x, y] = p.geometry.coordinates;
+    if (area) return inBbox(areaBbox, x, y) && area.some((poly) => pointInPolygon(x, y, poly));
+    return distanceMeters(lat, lon, y, x) < 10;
+  }).map((p) => p.properties);
+
+  return { building: hit ? featureToInfo(hit) : null, pois: inside };
+}
+
+/**
+ * Full flow used by both pages. Calls render(domNode, info) once with the local result
+ * (instant) and again if the background live lookup finds more for an unnamed building.
+ */
+async function describeBuilding(lat, lon, { footprint, height, housenumber, render }) {
+  let local;
+  try {
+    local = await lookupLocal(lat, lon, footprint);
+  } catch (err) {
+    console.warn('Local OSM data unavailable', err);
+    local = { building: null, pois: [] };
+  }
+  const extra = { height, pois: local.pois, knownBuilding: !!footprint, housenumber };
+  if (local.building) return render(renderBuildingInfo(local.building, extra), local.building);
+
+  render(renderBuildingInfo(null, { ...extra, status: 'Not in the named-building data. Checking OSM for details…' }), null);
+  try {
+    const live = await fetchBuildingInfo(lat, lon);
+    render(renderBuildingInfo(live, { ...extra, status: live ? null : 'No OSM building found here.' }), live);
+  } catch {
+    render(renderBuildingInfo(null, { ...extra, status: 'Live OSM lookup unavailable (public servers busy).' }), null);
+  }
+}
+
+// --- live lookup (fallback) ---
 
 // Public instances are often overloaded or broken (timeouts, 502, HTML error pages
 // with status 200), so query them all in parallel and take the first valid JSON.
@@ -148,6 +236,24 @@ function ringArea(ring) {
   return Math.abs(a / 2);
 }
 
+/** A point inside polygon ([outer, ...holes]): centroid if inside, else mid of a scan-line span. */
+function interiorPoint(polygon) {
+  const ring = polygon[0];
+  const c = ringCenter(ring);
+  if (pointInPolygon(c[0], c[1], polygon)) return c;
+  const xs = [];
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [xi, yi] = ring[i], [xj, yj] = ring[j];
+    if ((yi > c[1]) !== (yj > c[1])) xs.push(xi + ((c[1] - yi) * (xj - xi)) / (yj - yi));
+  }
+  xs.sort((a, b) => a - b);
+  for (let k = 0; k + 1 < xs.length; k += 2) {
+    const p = [(xs[k] + xs[k + 1]) / 2, c[1]];
+    if (pointInPolygon(p[0], p[1], polygon)) return p;
+  }
+  return ring[0];
+}
+
 function ringCenter(ring) {
   let x = 0, y = 0;
   for (const [px, py] of ring) { x += px; y += py; }
@@ -161,30 +267,43 @@ function distanceMeters(lat1, lon1, lat2, lon2) {
   return 2 * R * Math.asin(Math.sqrt(a));
 }
 
-/** Builds the popup content. `extra` = rows known locally (e.g. tile height). */
+/**
+ * Builds the popup content. `extra`: { height (tile estimate), pois (tags of named places
+ * inside), status (grey note line), knownBuilding (a building was clicked, even if unnamed),
+ * housenumber (from the map tiles, used as the title when there's no name or address) }.
+ */
 function renderBuildingInfo(info, extra = {}) {
   const root = document.createElement('div');
   root.className = 'binfo';
   const t = info ? info.tags : {};
+  const pois = extra.pois || [];
 
+  // Unnamed buildings: use the address as the title, like osm.org draws the house number
+  const addr = [t['addr:street'], t['addr:housenumber']].filter(Boolean).join(' ');
+  const name = t.name || t['name:en'];
+  const titleIsAddr = !name && !!addr;
+  const titleIsNumber = !name && !addr && !!extra.housenumber;
   const title = document.createElement('div');
   title.className = 'binfo-title';
-  title.textContent = t['name:en'] || t.name || (info ? 'Unnamed building' : 'No OSM building found here');
+  title.textContent = name || addr || (titleIsNumber ? extra.housenumber : null) ||
+    (info || extra.knownBuilding ? 'Unnamed building' : 'No named building here');
   root.appendChild(title);
-  if (t.name && t['name:en'] && t.name !== t['name:en']) {
+  const subText = t.name && t['name:en'] && t.name !== t['name:en'] ? t['name:en']
+    : titleIsAddr ? 'No name in OSM, shown by address'
+    : titleIsNumber ? 'House number (no name in OSM)' : null;
+  if (subText) {
     const sub = document.createElement('div');
     sub.className = 'binfo-sub';
-    sub.textContent = t.name;
+    sub.textContent = subText;
     root.appendChild(sub);
   }
 
-  const addr = [t['addr:street'], t['addr:housenumber']].filter(Boolean).join(' ');
   const rows = [
     ['Type', t.building && t.building !== 'yes' ? t.building : null],
     ['Use', t.amenity || t.shop || t.office || t.tourism || null],
     ['Levels', t['building:levels'] || null],
     ['Height', t.height ? `${t.height} m` : (extra.height != null ? `${extra.height} m (est.)` : null)],
-    ['Address', addr || null],
+    ['Address', titleIsAddr ? null : addr || null],
     ['Built', t.start_date || null],
     ['Website', t.website || null],
   ];
@@ -196,6 +315,34 @@ function renderBuildingInfo(info, extra = {}) {
     tr.insertCell().textContent = v;
   }
   if (table.rows.length) root.appendChild(table);
+
+  if (pois.length) {
+    const head = document.createElement('div');
+    head.className = 'binfo-head';
+    head.textContent = `Inside (${pois.length})`;
+    root.appendChild(head);
+    const ul = document.createElement('ul');
+    for (const p of pois.slice(0, 8)) {
+      const li = document.createElement('li');
+      const kind = p.amenity || p.shop || p.office || p.tourism || p.leisure || p.healthcare || '';
+      li.textContent = p.name + (kind ? ` · ${kind.replace(/_/g, ' ')}` : '');
+      ul.appendChild(li);
+    }
+    if (pois.length > 8) {
+      const li = document.createElement('li');
+      li.className = 'binfo-sub';
+      li.textContent = `+${pois.length - 8} more`;
+      ul.appendChild(li);
+    }
+    root.appendChild(ul);
+  }
+
+  if (extra.status) {
+    const s = document.createElement('div');
+    s.className = 'binfo-sub';
+    s.textContent = extra.status;
+    root.appendChild(s);
+  }
 
   if (info && !info.contains) {
     const note = document.createElement('div');
@@ -237,5 +384,7 @@ const BUILDING_INFO_CSS = `
   .binfo td { padding: 1px 8px 1px 0; vertical-align: top; }
   .binfo td:first-child { color: #718096; }
   .binfo a { color: #3182ce; }
+  .binfo-head { font-weight: 600; margin-top: 6px; }
+  .binfo ul { margin: 2px 0 6px; padding-left: 16px; max-height: 140px; overflow: auto; }
 `;
 document.head.appendChild(Object.assign(document.createElement('style'), { textContent: BUILDING_INFO_CSS }));

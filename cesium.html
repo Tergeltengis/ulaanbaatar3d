@@ -198,12 +198,9 @@
       popupBody.replaceChildren(renderLoading());
 
       const seq = ++clickSeq;
-      try {
-        const info = await fetchBuildingInfo(lat, lon);
-        if (seq === clickSeq) popupBody.replaceChildren(renderBuildingInfo(info));
-      } catch (err) {
-        if (seq === clickSeq) popupBody.replaceChildren(renderError(err));
-      }
+      await describeBuilding(lat, lon, {
+        render: (node) => { if (seq === clickSeq) popupBody.replaceChildren(node); },
+      });
     }, Cesium.ScreenSpaceEventType.LEFT_CLICK);
 
     flyTo(places[0], 0);
