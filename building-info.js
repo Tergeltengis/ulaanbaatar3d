@@ -375,7 +375,29 @@ const FOOD_KINDS = {
   food_court: { label: 'Food court', color: '#e8590c', emoji: '🍽️' },
 };
 
-/** Popup content for one named place (tags from data/pois.geojson). */
+/** All pin kinds on the map: food & drink plus gaming centers. */
+const PLACE_KINDS = {
+  ...FOOD_KINDS,
+  gaming: { label: 'PC / gaming center', color: '#0b7285', emoji: '🎮' },
+};
+
+// Gaming centers aren't tagged consistently in Ulaanbaatar's OSM data: some are
+// internet cafés or arcades, many are only recognisable by name.
+const GAMING_NAME = /\bpc\b.*\bgame|game\s*(center|centre|arena|club|zone|house)|e-?sport|internet\s*caf[eé]|интернэ?т\s*(кафе|caf[eé])|тоглоомын\s*төв|\b(pc|game)\s*bang/i;
+const NOT_GAMING = { leisure: ['playground', 'pitch', 'park'], shop: ['supermarket', 'mall', 'clothes'] };
+
+/** Map pin kind for a place's tags (a FOOD_KINDS key or 'gaming'), or null. */
+function placeKind(p) {
+  if (FOOD_KINDS[p.amenity]) {
+    return p.amenity === 'cafe' && GAMING_NAME.test(`${p.name} ${p['name:en'] || ''}`) ? 'gaming' : p.amenity;
+  }
+  if (p.amenity === 'internet_cafe' || p.leisure === 'amusement_arcade') return 'gaming';
+  if (Object.entries(NOT_GAMING).some(([k, vals]) => vals.includes(p[k]))) return null;
+  // adult_gaming_centre is OSM's tag for gambling halls: only count it with a PC/e-sport name
+  return GAMING_NAME.test(`${p.name} ${p['name:en'] || ''}`) ? 'gaming' : null;
+}
+
+/** Popup content for one named place (tags from data/pois.geojson, plus `kind` from placeKind). */
 function renderPlaceInfo(p) {
   const root = document.createElement('div');
   root.className = 'binfo';
@@ -394,7 +416,7 @@ function renderPlaceInfo(p) {
   const nice = (v) => v.replace(/_/g, ' ').replace(/;/g, ', ');
   const addr = [p['addr:street'], p['addr:housenumber']].filter(Boolean).join(' ');
   const rows = [
-    ['Type', FOOD_KINDS[kind]?.label || (kind ? nice(kind) : null)],
+    ['Type', PLACE_KINDS[p.kind]?.label || FOOD_KINDS[kind]?.label || (kind ? nice(kind) : null)],
     ['Cuisine', p.cuisine ? nice(p.cuisine) : null],
     ['Hours', p.opening_hours || null],
     ['Floor', p.level || null],

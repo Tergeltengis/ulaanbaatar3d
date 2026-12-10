@@ -178,9 +178,10 @@
       { label: 'Cafés', kinds: ['cafe', 'ice_cream'] },
       { label: 'Fast food', kinds: ['fast_food'] },
       { label: 'Pubs & bars', kinds: ['pub', 'bar'] },
+      { label: 'PC gaming', kinds: ['gaming'] },
     ];
     const activeKinds = new Set(FOOD_GROUPS.flatMap((g) => g.kinds));
-    const foodFilter = () => ['in', ['get', 'amenity'], ['literal', [...activeKinds]]];
+    const foodFilter = () => ['in', ['get', 'kind'], ['literal', [...activeKinds]]];
     const PIN_HEIGHT = 44; // CSS px at icon-size 1 (popups open above the pin)
 
     /** A map pin: coloured teardrop with a drop shadow, and the kind's emoji on a white disc. */
@@ -214,20 +215,17 @@
     }
 
     function addFoodLayers(pois) {
-      map.addSource('ub-food', {
-        type: 'geojson',
-        data: {
-          type: 'FeatureCollection',
-          features: pois.features.filter((f) => FOOD_KINDS[f.properties.amenity]),
-        },
-      });
-      addFoodButtons(pois.features);
-      for (const [kind, v] of Object.entries(FOOD_KINDS)) {
+      const places = pois.features
+        .map((f) => ({ ...f, properties: { ...f.properties, kind: placeKind(f.properties) } }))
+        .filter((f) => f.properties.kind);
+      map.addSource('ub-food', { type: 'geojson', data: { type: 'FeatureCollection', features: places } });
+      addFoodButtons(places);
+      for (const [kind, v] of Object.entries(PLACE_KINDS)) {
         const { image, pixelRatio } = makePin(v.color, v.emoji);
         map.addImage(`pin-${kind}`, image, { pixelRatio });
       }
-      const color = ['match', ['get', 'amenity'],
-        ...Object.entries(FOOD_KINDS).flatMap(([k, v]) => [k, v.color]), '#718096'];
+      const color = ['match', ['get', 'kind'],
+        ...Object.entries(PLACE_KINDS).flatMap(([k, v]) => [k, v.color]), '#718096'];
       map.addLayer({
         id: 'ub-food-pins',
         type: 'symbol',
@@ -235,7 +233,7 @@
         minzoom: 14,
         filter: foodFilter(),
         layout: {
-          'icon-image': ['concat', 'pin-', ['get', 'amenity']],
+          'icon-image': ['concat', 'pin-', ['get', 'kind']],
           'icon-anchor': 'bottom',
           'icon-size': ['interpolate', ['linear'], ['zoom'], 14, 0.55, 16, 0.8, 18, 1],
           'icon-padding': 1,
@@ -262,14 +260,14 @@
     function addFoodButtons(places) {
       const box = document.getElementById('food-buttons');
       for (const g of FOOD_GROUPS) {
-        const count = places.filter((f) => g.kinds.includes(f.properties.amenity)).length;
+        const count = places.filter((f) => g.kinds.includes(f.properties.kind)).length;
         const b = document.createElement('button');
         b.setAttribute('aria-pressed', 'true');
         b.title = `Show or hide ${g.label.toLowerCase()} (${count})`;
         const dot = document.createElement('span');
         dot.className = 'dot';
-        dot.style.background = FOOD_KINDS[g.kinds[0]].color;
-        b.append(dot, `${FOOD_KINDS[g.kinds[0]].emoji} ${g.label} ${count}`);
+        dot.style.background = PLACE_KINDS[g.kinds[0]].color;
+        b.append(dot, `${PLACE_KINDS[g.kinds[0]].emoji} ${g.label} ${count}`);
         b.onclick = () => {
           const on = b.getAttribute('aria-pressed') !== 'true';
           b.setAttribute('aria-pressed', String(on));
