@@ -32,7 +32,7 @@ const BUILDING_KEYS = [
   'addr:street', 'addr:housenumber', 'amenity', 'shop', 'office', 'tourism', 'website',
 ];
 const POI_KEYS = ['name', 'name:en', 'amenity', 'shop', 'office', 'tourism', 'leisure', 'healthcare',
-  'addr:street', 'addr:housenumber', 'level', 'website', 'opening_hours'];
+  'addr:street', 'addr:housenumber', 'level', 'website', 'opening_hours', 'cuisine'];
 
 async function overpass(query: string): Promise<OsmElement[]> {
   for (const url of OVERPASS_URLS) {

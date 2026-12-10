@@ -362,6 +362,65 @@ function renderBuildingInfo(info, extra = {}) {
   return root;
 }
 
+// --- places (restaurants, cafés, …) ---
+
+/** Food & drink kinds shown on the map, with label, pin colour and icon. */
+const FOOD_KINDS = {
+  restaurant: { label: 'Restaurant', color: '#e8590c', emoji: '🍽️' },
+  cafe: { label: 'Café', color: '#8b5a2b', emoji: '☕' },
+  fast_food: { label: 'Fast food', color: '#f59f00', emoji: '🍔' },
+  pub: { label: 'Pub', color: '#7048e8', emoji: '🍺' },
+  bar: { label: 'Bar', color: '#7048e8', emoji: '🍸' },
+  ice_cream: { label: 'Ice cream', color: '#d6336c', emoji: '🍦' },
+  food_court: { label: 'Food court', color: '#e8590c', emoji: '🍽️' },
+};
+
+/** Popup content for one named place (tags from data/pois.geojson). */
+function renderPlaceInfo(p) {
+  const root = document.createElement('div');
+  root.className = 'binfo';
+  const title = document.createElement('div');
+  title.className = 'binfo-title';
+  title.textContent = p.name || p['name:en'] || 'Unnamed place';
+  root.appendChild(title);
+  if (p.name && p['name:en'] && p.name !== p['name:en']) {
+    const sub = document.createElement('div');
+    sub.className = 'binfo-sub';
+    sub.textContent = p['name:en'];
+    root.appendChild(sub);
+  }
+
+  const kind = p.amenity || p.shop || p.office || p.tourism || p.leisure || p.healthcare || '';
+  const nice = (v) => v.replace(/_/g, ' ').replace(/;/g, ', ');
+  const addr = [p['addr:street'], p['addr:housenumber']].filter(Boolean).join(' ');
+  const rows = [
+    ['Type', FOOD_KINDS[kind]?.label || (kind ? nice(kind) : null)],
+    ['Cuisine', p.cuisine ? nice(p.cuisine) : null],
+    ['Hours', p.opening_hours || null],
+    ['Floor', p.level || null],
+    ['Address', addr || null],
+    ['Website', p.website || null],
+  ];
+  const table = document.createElement('table');
+  for (const [k, v] of rows) {
+    if (!v) continue;
+    const tr = table.insertRow();
+    tr.insertCell().textContent = k;
+    tr.insertCell().textContent = v;
+  }
+  if (table.rows.length) root.appendChild(table);
+
+  if (p.osm) {
+    const a = document.createElement('a');
+    a.href = `https://www.openstreetmap.org/${p.osm}`;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    a.textContent = 'View / edit on OpenStreetMap ↗';
+    root.appendChild(a);
+  }
+  return root;
+}
+
 function renderLoading() {
   const d = document.createElement('div');
   d.className = 'binfo';

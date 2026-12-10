@@ -21,6 +21,15 @@
       cursor: pointer; text-align: left;
     }
     #panel button:hover { background: #4a5568; }
+    .chips { display: flex; flex-wrap: wrap; gap: 4px; margin: 8px 0 6px; max-width: 230px; }
+    #panel .chips button {
+      display: inline-flex; align-items: center; gap: 5px; width: auto; margin: 0;
+      padding: 4px 8px; border-radius: 999px; font-size: 12px;
+      background: transparent; border: 1px solid #4a5568; color: #a0aec0;
+    }
+    #panel .chips button[aria-pressed="true"] { background: #2d3748; border-color: #a0aec0; color: #fff; }
+    .chips .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+    #panel .chips button[aria-pressed="false"] .dot { opacity: 0.35; }
     #panel small { color: #a0aec0; }
     .maplibregl-popup { z-index: 2; } /* above the panel */
   </style>
@@ -31,6 +40,7 @@
     <h1>Ulaanbaatar 3D</h1>
     <div id="places"></div>
     <button id="orbit">⟳ Orbit</button>
+    <div id="food-buttons" class="chips" aria-label="Show places"></div>
     <small>Click a building for info · Right-drag to tilt &amp; rotate</small>
   </div>
 
@@ -126,7 +136,8 @@
       });
 
       // Building name labels from the exported OSM data (tiles carry no building names)
-      loadLocalData().then(({ buildings }) => {
+      loadLocalData().then(({ buildings, pois }) => {
+        addFoodLayers(pois);
         map.addSource('ub-names', {
           type: 'geojson',
           data: {
@@ -158,6 +169,131 @@
         });
       }).catch((err) => console.warn('Building names unavailable', err));
     });
+
+    // Restaurants, cafés, bars… from the exported OSM places: icon pins + names
+    const FOOD_LAYERS = ['ub-food-pins'];
+    // One button per group; each toggles its kinds on the map
+    const FOOD_GROUPS = [
+      { label: 'Restaurants', kinds: ['restaurant', 'food_court'] },
+      { label: 'Cafés', kinds: ['cafe', 'ice_cream'] },
+      { label: 'Fast food', kinds: ['fast_food'] },
+      { label: 'Pubs & bars', kinds: ['pub', 'bar'] },
+    ];
+    const activeKinds = new Set(FOOD_GROUPS.flatMap((g) => g.kinds));
+    const foodFilter = () => ['in', ['get', 'amenity'], ['literal', [...activeKinds]]];
+    const PIN_HEIGHT = 44; // CSS px at icon-size 1 (popups open above the pin)
+
+    /** A map pin: coloured teardrop with a drop shadow, and the kind's emoji on a white disc. */
+    function makePin(color, emoji) {
+      const r = 2; // draw at 2x for sharp icons on retina screens
+      const w = 36 * r, h = PIN_HEIGHT * r, cx = w / 2, cy = 17 * r, rad = 15 * r;
+      const c = Object.assign(document.createElement('canvas'), { width: w, height: h });
+      const g = c.getContext('2d');
+      g.shadowColor = 'rgba(0,0,0,0.4)';
+      g.shadowBlur = 3 * r;
+      g.shadowOffsetY = 1.5 * r;
+      g.beginPath(); // teardrop: circle + point at the bottom
+      g.arc(cx, cy, rad, Math.PI * 0.78, Math.PI * 0.22);
+      g.lineTo(cx, h - 3 * r);
+      g.closePath();
+      g.fillStyle = color;
+      g.fill();
+      g.shadowColor = 'transparent';
+      g.lineWidth = 1.5 * r;
+      g.strokeStyle = '#fff';
+      g.stroke();
+      g.beginPath(); // white disc behind the icon
+      g.arc(cx, cy, 11 * r, 0, Math.PI * 2);
+      g.fillStyle = '#fff';
+      g.fill();
+      g.font = `${14 * r}px "Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif`;
+      g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      g.fillText(emoji, cx, cy + 1 * r);
+      return { image: g.getImageData(0, 0, w, h), pixelRatio: r };
+    }
+
+    function addFoodLayers(pois) {
+      map.addSource('ub-food', {
+        type: 'geojson',
+        data: {
+          type: 'FeatureCollection',
+          features: pois.features.filter((f) => FOOD_KINDS[f.properties.amenity]),
+        },
+      });
+      addFoodButtons(pois.features);
+      for (const [kind, v] of Object.entries(FOOD_KINDS)) {
+        const { image, pixelRatio } = makePin(v.color, v.emoji);
+        map.addImage(`pin-${kind}`, image, { pixelRatio });
+      }
+      const color = ['match', ['get', 'amenity'],
+        ...Object.entries(FOOD_KINDS).flatMap(([k, v]) => [k, v.color]), '#718096'];
+      map.addLayer({
+        id: 'ub-food-pins',
+        type: 'symbol',
+        source: 'ub-food',
+        minzoom: 14,
+        filter: foodFilter(),
+        layout: {
+          'icon-image': ['concat', 'pin-', ['get', 'amenity']],
+          'icon-anchor': 'bottom',
+          'icon-size': ['interpolate', ['linear'], ['zoom'], 14, 0.55, 16, 0.8, 18, 1],
+          'icon-padding': 1,
+          // Names from zoom 15; when they don't fit, keep the pin and drop the name
+          'text-field': ['step', ['zoom'], '', 15, ['get', 'name']],
+          'text-font': ['Noto Sans Bold'],
+          'text-size': ['interpolate', ['linear'], ['zoom'], 15, 11, 18, 13],
+          'text-anchor': 'top',
+          'text-offset': [0, 0.2],
+          'text-max-width': 9,
+          'text-optional': true,
+        },
+        paint: {
+          'text-color': color,
+          'text-halo-color': '#fff',
+          'text-halo-width': 2,
+        },
+      });
+      for (const id of FOOD_LAYERS) {
+        map.on('mouseenter', id, () => { map.getCanvas().style.cursor = 'pointer'; });
+        map.on('mouseleave', id, () => { map.getCanvas().style.cursor = ''; });
+      }
+    }
+    function addFoodButtons(places) {
+      const box = document.getElementById('food-buttons');
+      for (const g of FOOD_GROUPS) {
+        const count = places.filter((f) => g.kinds.includes(f.properties.amenity)).length;
+        const b = document.createElement('button');
+        b.setAttribute('aria-pressed', 'true');
+        b.title = `Show or hide ${g.label.toLowerCase()} (${count})`;
+        const dot = document.createElement('span');
+        dot.className = 'dot';
+        dot.style.background = FOOD_KINDS[g.kinds[0]].color;
+        b.append(dot, `${FOOD_KINDS[g.kinds[0]].emoji} ${g.label} ${count}`);
+        b.onclick = () => {
+          const on = b.getAttribute('aria-pressed') !== 'true';
+          b.setAttribute('aria-pressed', String(on));
+          for (const k of g.kinds) on ? activeKinds.add(k) : activeKinds.delete(k);
+          for (const id of FOOD_LAYERS) map.setFilter(id, foodFilter());
+          popup.remove();
+        };
+        box.appendChild(b);
+      }
+    }
+
+    /** The food place under the cursor (pin or its name), if any. */
+    /** Current icon-size of the pins (matches the layer's zoom curve). */
+    function pinScale() {
+      const z = map.getZoom();
+      return z <= 16 ? 0.55 + (0.8 - 0.55) * Math.max(0, z - 14) / 2 : Math.min(1, 0.8 + (1 - 0.8) * (z - 16) / 2);
+    }
+
+    function placeAt(point) {
+      const layers = FOOD_LAYERS.filter((id) => map.getLayer(id));
+      if (!layers.length) return null;
+      const r = 6;
+      return map.queryRenderedFeatures([[point.x - r, point.y - r], [point.x + r, point.y + r]], { layers })[0] ?? null;
+    }
 
     // Click a building → highlight + OSM details
     const popup = new maplibregl.Popup({ maxWidth: '280px' });
@@ -230,6 +366,17 @@
     // its hit test misses the walls of tall buildings whose base is lower on screen.
     map.on('click', async (e) => {
       if (!map.getLayer('ub-buildings')) return;
+
+      // A restaurant/café dot or label takes priority over the building behind it
+      const place = placeAt(e.point);
+      if (place) {
+        ++clickSeq; // drop any building lookup still running
+        map.getSource('selected').setData({ type: 'FeatureCollection', features: [] });
+        popup.setOffset([0, -PIN_HEIGHT * pinScale()]);
+        popup.setLngLat(place.geometry.coordinates).setDOMContent(renderPlaceInfo(place.properties)).addTo(map);
+        return;
+      }
+
       let picked = pickBuilding(e.point);
       if (!picked) {
         // Fallback if the projection test can't run: polygon containing the ground point
@@ -253,6 +400,7 @@
         ?.properties.housenumber;
       map.getSource('selected').setData({ type: 'Feature', geometry: picked.geometry, properties: props });
       // e.lngLat projects back to the clicked pixel, so the popup appears where you clicked
+      popup.setOffset(0);
       popup.setLngLat(e.lngLat).setDOMContent(renderLoading()).addTo(map);
 
       const seq = ++clickSeq;
