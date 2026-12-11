@@ -398,48 +398,72 @@ function placeKind(p) {
 }
 
 /** Popup content for one named place (tags from data/pois.geojson, plus `kind` from placeKind). */
-function renderPlaceInfo(p) {
-  const root = document.createElement('div');
-  root.className = 'binfo';
-  const title = document.createElement('div');
-  title.className = 'binfo-title';
-  title.textContent = p.name || p['name:en'] || 'Unnamed place';
-  root.appendChild(title);
-  if (p.name && p['name:en'] && p.name !== p['name:en']) {
-    const sub = document.createElement('div');
-    sub.className = 'binfo-sub';
-    sub.textContent = p['name:en'];
-    root.appendChild(sub);
-  }
-
-  const kind = p.amenity || p.shop || p.office || p.tourism || p.leisure || p.healthcare || '';
+/**
+ * Place card: a coloured header with the category icon, name chips, detail rows and
+ * action buttons. extra.building = name of the building the place is in (optional).
+ * Everything is set with textContent; links are only used if they are http(s).
+ */
+function renderPlaceInfo(p, extra = {}) {
+  const el = (tag, cls, text) => {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text != null) n.textContent = text;
+    return n;
+  };
   const nice = (v) => v.replace(/_/g, ' ').replace(/;/g, ', ');
-  const addr = [p['addr:street'], p['addr:housenumber']].filter(Boolean).join(' ');
-  const rows = [
-    ['Type', PLACE_KINDS[p.kind]?.label || FOOD_KINDS[kind]?.label || (kind ? nice(kind) : null)],
-    ['Cuisine', p.cuisine ? nice(p.cuisine) : null],
-    ['Hours', p.opening_hours || null],
-    ['Floor', p.level || null],
-    ['Address', addr || null],
-    ['Website', p.website || null],
-  ];
-  const table = document.createElement('table');
-  for (const [k, v] of rows) {
-    if (!v) continue;
-    const tr = table.insertRow();
-    tr.insertCell().textContent = k;
-    tr.insertCell().textContent = v;
-  }
-  if (table.rows.length) root.appendChild(table);
+  const rawKind = p.amenity || p.shop || p.office || p.tourism || p.leisure || p.healthcare || '';
+  const look = PLACE_KINDS[p.kind] || FOOD_KINDS[rawKind] || { label: rawKind ? nice(rawKind) : 'Place', color: '#4a5568', emoji: '📍' };
 
-  if (p.osm) {
-    const a = document.createElement('a');
-    a.href = `https://www.openstreetmap.org/${p.osm}`;
-    a.target = '_blank';
-    a.rel = 'noopener noreferrer';
-    a.textContent = 'View / edit on OpenStreetMap ↗';
-    root.appendChild(a);
+  const root = el('div', 'pcard');
+  root.style.setProperty('--accent', look.color);
+
+  const head = el('div', 'pcard-head');
+  head.appendChild(el('div', 'pcard-icon', look.emoji));
+  const titles = el('div', 'pcard-titles');
+  titles.appendChild(el('div', 'pcard-title', p.name || p['name:en'] || 'Unnamed place'));
+  if (p.name && p['name:en'] && p.name !== p['name:en']) titles.appendChild(el('div', 'pcard-sub', p['name:en']));
+  head.appendChild(titles);
+  root.appendChild(head);
+
+  const body = el('div', 'pcard-body');
+  const chips = el('div', 'pcard-chips');
+  chips.appendChild(el('span', 'pcard-chip main', look.label));
+  for (const c of (p.cuisine ? p.cuisine.split(';') : []).slice(0, 4)) chips.appendChild(el('span', 'pcard-chip', nice(c.trim())));
+  body.appendChild(chips);
+
+  const addr = [p['addr:street'], p['addr:housenumber']].filter(Boolean).join(' ');
+  const where = [extra.building, p.level != null && p.level !== '' ? `floor ${p.level}` : null].filter(Boolean).join(' · ');
+  const rows = [
+    ['🕒', p.opening_hours ? nice(p.opening_hours) : null],
+    ['🏢', where || null],
+    ['📍', addr || null],
+    ['📞', p.phone || p['contact:phone'] || null],
+  ].filter(([, v]) => v);
+  if (rows.length) {
+    const list = el('ul', 'pcard-rows');
+    for (const [icon, text] of rows) {
+      const li = el('li');
+      li.appendChild(el('span', 'pcard-row-icon', icon));
+      li.appendChild(el('span', null, text));
+      list.appendChild(li);
+    }
+    body.appendChild(list);
   }
+
+  const actions = el('div', 'pcard-actions');
+  const site = p.website || p['contact:website'];
+  if (site && /^https?:\/\//i.test(site)) {
+    const a = el('a', 'pcard-btn primary', 'Website');
+    a.href = site; a.target = '_blank'; a.rel = 'noopener noreferrer';
+    actions.appendChild(a);
+  }
+  if (p.osm) {
+    const a = el('a', 'pcard-btn', 'OpenStreetMap ↗');
+    a.href = `https://www.openstreetmap.org/${p.osm}`; a.target = '_blank'; a.rel = 'noopener noreferrer';
+    actions.appendChild(a);
+  }
+  if (actions.children.length) body.appendChild(actions);
+  root.appendChild(body);
   return root;
 }
 
@@ -467,5 +491,33 @@ const BUILDING_INFO_CSS = `
   .binfo a { color: #3182ce; }
   .binfo-head { font-weight: 600; margin-top: 6px; }
   .binfo ul { margin: 2px 0 6px; padding-left: 16px; max-height: 140px; overflow: auto; }
+  /* Place card */
+  .ub-card-popup .maplibregl-popup-content { padding: 0; border-radius: 14px; overflow: hidden;
+    box-shadow: 0 10px 30px rgba(15, 23, 42, 0.28); }
+  .ub-card-popup .maplibregl-popup-close-button { color: #fff; font-size: 20px; width: 30px; height: 30px;
+    top: 6px; right: 6px; border-radius: 50%; }
+  .ub-card-popup .maplibregl-popup-close-button:hover { background: rgba(255, 255, 255, 0.2); }
+  .pcard { --accent: #4a5568; font: 13px/1.4 system-ui, sans-serif; width: 260px; color: #1a202c; }
+  .pcard-head { display: flex; gap: 10px; align-items: center; padding: 14px 40px 14px 14px; color: #fff;
+    background: linear-gradient(135deg, var(--accent), color-mix(in srgb, var(--accent) 65%, #000)); }
+  .pcard-icon { flex: none; width: 40px; height: 40px; border-radius: 50%; background: #fff;
+    display: grid; place-items: center; font-size: 22px; box-shadow: 0 2px 6px rgba(0,0,0,0.25); }
+  .pcard-title { font-size: 15px; font-weight: 700; line-height: 1.25; }
+  .pcard-sub { font-size: 12px; opacity: 0.85; }
+  .pcard-body { padding: 10px 14px 14px; }
+  .pcard-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 8px; }
+  .pcard-chip { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: #edf2f7; color: #4a5568;
+    text-transform: capitalize; }
+  .pcard-chip.main { background: color-mix(in srgb, var(--accent) 15%, #fff); color: var(--accent); font-weight: 600; }
+  .pcard-rows { list-style: none; margin: 0 0 10px; padding: 0; }
+  .pcard-rows li { display: flex; gap: 8px; padding: 4px 0; border-top: 1px solid #edf2f7; }
+  .pcard-rows li:first-child { border-top: 0; }
+  .pcard-row-icon { flex: none; width: 18px; text-align: center; }
+  .pcard-actions { display: flex; gap: 6px; }
+  .pcard-btn { flex: 1; text-align: center; padding: 6px 8px; border-radius: 8px; text-decoration: none;
+    font-weight: 600; font-size: 12px; border: 1px solid #e2e8f0; color: #2d3748; }
+  .pcard-btn:hover { background: #f7fafc; }
+  .pcard-btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .pcard-btn.primary:hover { filter: brightness(1.08); }
 `;
 document.head.appendChild(Object.assign(document.createElement('style'), { textContent: BUILDING_INFO_CSS }));
