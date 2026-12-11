@@ -66,6 +66,19 @@
       hash: true, // #zoom/lat/lng/bearing/pitch in the URL: shareable views
     });
     map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }));
+    const geolocate = new maplibregl.GeolocateControl({
+      positionOptions: { enableHighAccuracy: true, timeout: 15000 },
+      trackUserLocation: true,
+      showAccuracyCircle: true,
+      fitBoundsOptions: { maxZoom: 17 },
+    });
+    map.addControl(geolocate);
+    geolocate.on('error', (e) => {
+      const msg = e.code === 1 ? 'Location permission was denied. Allow it in your browser settings.'
+        : !window.isSecureContext ? 'My location needs https (or localhost).'
+        : 'Could not get your location.';
+      new maplibregl.Popup({ closeOnClick: true }).setLngLat(map.getCenter()).setText(msg).addTo(map);
+    });
 
     map.on('load', () => {
       // Terrain: free AWS Terrarium elevation tiles
