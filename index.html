@@ -32,10 +32,38 @@
     #panel .chips button[aria-pressed="false"] .dot { opacity: 0.35; }
     #panel small { color: #a0aec0; }
     .maplibregl-popup { z-index: 2; } /* above the panel */
+    .ub-compass button { display: grid; place-items: center; }
+    .ub-compass svg { width: 22px; height: 22px; transition: transform 0.08s linear; }
+    #view-modal {
+      position: absolute; top: 10px; right: 52px; z-index: 3; width: 240px;
+      background: rgba(20, 24, 33, 0.92); color: #fff; border-radius: 8px; padding: 12px 14px;
+      font: 13px/1.4 system-ui, sans-serif; box-shadow: 0 4px 16px rgba(0,0,0,0.35);
+    }
+    #view-modal[hidden] { display: none; }
+    #view-modal header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+    #view-modal h2 { font-size: 14px; margin: 0; }
+    #view-modal .close { background: none; border: 0; color: #a0aec0; font-size: 18px; cursor: pointer; line-height: 1; }
+    #view-modal label { display: block; margin: 8px 0 2px; }
+    #view-modal label output { float: right; color: #a0aec0; font-variant-numeric: tabular-nums; }
+    #view-modal input[type=range] { width: 100%; accent-color: #63b3ed; }
+    #view-modal .row { display: flex; gap: 6px; margin-top: 10px; }
+    #view-modal .row button {
+      flex: 1; padding: 5px; border: 1px solid #4a5568; border-radius: 4px;
+      background: #2d3748; color: #fff; cursor: pointer; font: inherit;
+    }
+    #view-modal .row button:hover { background: #4a5568; }
   </style>
 </head>
 <body>
   <div id="map"></div>
+  <div id="view-modal" role="dialog" aria-label="View angle" hidden>
+    <header><h2>🧭 View</h2><button class="close" aria-label="Close">×</button></header>
+    <label for="heading">Heading <output id="heading-out"></output></label>
+    <input id="heading" type="range" min="0" max="359" step="1">
+    <label for="tilt">Tilt <output id="tilt-out"></output></label>
+    <input id="tilt" type="range" min="0" max="85" step="1">
+    <div class="row"><button data-view="north">North up</button><button data-view="flat">Flat</button><button data-view="3d">3D</button></div>
+  </div>
   <div id="panel">
     <h1>Ulaanbaatar 3D</h1>
     <div id="places"></div>
@@ -65,7 +93,7 @@
       antialias: true,
       hash: true, // #zoom/lat/lng/bearing/pitch in the URL: shareable views
     });
-    map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }));
+    map.addControl(new maplibregl.NavigationControl({ showCompass: false }));
     const geolocate = new maplibregl.GeolocateControl({
       positionOptions: { enableHighAccuracy: true, timeout: 15000 },
       trackUserLocation: true,
@@ -73,6 +101,57 @@
       fitBoundsOptions: { maxZoom: 17 },
     });
     map.addControl(geolocate);
+
+    // Compass: the needle shows the heading; click opens heading/tilt sliders.
+    const DIRS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+    const viewModal = document.getElementById('view-modal');
+    const headingIn = document.getElementById('heading');
+    const tiltIn = document.getElementById('tilt');
+    let compassBtn;
+    class CompassControl {
+      onAdd() {
+        const el = document.createElement('div');
+        el.className = 'maplibregl-ctrl maplibregl-ctrl-group ub-compass';
+        el.innerHTML = `<button type="button" title="Heading & tilt" aria-label="Heading and tilt" aria-expanded="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <polygon points="12,2 15.5,12 8.5,12" fill="#e03131"/>
+            <polygon points="12,22 15.5,12 8.5,12" fill="#868e96"/>
+            <circle cx="12" cy="12" r="1.6" fill="#fff" stroke="#495057" stroke-width="0.8"/>
+          </svg></button>`;
+        compassBtn = el.querySelector('button');
+        compassBtn.addEventListener('click', () => setModal(viewModal.hidden));
+        return el;
+      }
+      onRemove() {}
+    }
+    map.addControl(new CompassControl());
+    function setModal(open) {
+      viewModal.hidden = !open;
+      compassBtn.setAttribute('aria-expanded', String(open));
+      if (open) { syncView(); headingIn.focus(); }
+    }
+    function syncView() {
+      const b = (Math.round(map.getBearing()) + 360) % 360;
+      const p = Math.round(map.getPitch());
+      compassBtn.querySelector('svg').style.transform = `rotate(${-map.getBearing()}deg)`;
+      if (viewModal.hidden) return;
+      if (document.activeElement !== headingIn) headingIn.value = b;
+      if (document.activeElement !== tiltIn) tiltIn.value = p;
+      document.getElementById('heading-out').textContent = `${b}° ${DIRS[Math.round(b / 45) % 8]}`;
+      document.getElementById('tilt-out').textContent = `${p}°`;
+    }
+    map.on('rotate', syncView);
+    map.on('pitch', syncView);
+    headingIn.addEventListener('input', () => { stopOrbit(); map.setBearing(+headingIn.value); syncView(); });
+    tiltIn.addEventListener('input', () => { stopOrbit(); map.setPitch(+tiltIn.value); syncView(); });
+    const PRESETS = { north: { bearing: 0 }, flat: { pitch: 0 }, '3d': { pitch: 60 } };
+    viewModal.querySelectorAll('[data-view]').forEach((b) =>
+      b.addEventListener('click', () => { stopOrbit(); map.easeTo({ ...PRESETS[b.dataset.view], duration: 600 }); }));
+    viewModal.querySelector('.close').addEventListener('click', () => { setModal(false); compassBtn.focus(); });
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !viewModal.hidden) { setModal(false); compassBtn.focus(); } });
+    map.on('mousedown', () => setModal(false));
+    map.on('touchstart', () => setModal(false));
+    syncView();
     geolocate.on('error', (e) => {
       const msg = e.code === 1 ? 'Location permission was denied. Allow it in your browser settings.'
         : !window.isSecureContext ? 'My location needs https (or localhost).'
