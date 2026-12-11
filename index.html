@@ -159,6 +159,16 @@
       new maplibregl.Popup({ closeOnClick: true }).setLngLat(map.getCenter()).setText(msg).addTo(map);
     });
 
+    // Wrong heights in OpenStreetMap, keyed by vector-tile feature id (OSM way id × 10).
+    // Shangri-La: the mall and restaurant podium (way 579679535, 662434543, merged into
+    // one tile feature) are tagged building:levels=25, which made a 92 m block that hides
+    // the two hotel towers. Fix the tags on openstreetmap.org, then remove the entry here.
+    const HEIGHT_FIXES = { 5796795350: 22 };
+    const heightExpr = ['match', ['id'],
+      ...Object.entries(HEIGHT_FIXES).flatMap(([id, h]) => [Number(id), h]),
+      ['coalesce', ['get', 'render_height'], 8]];
+    const heightOf = (f) => HEIGHT_FIXES[f.id] ?? f.properties.render_height ?? 8;
+
     map.on('load', () => {
       // Terrain: free AWS Terrarium elevation tiles
       map.addSource('dem', {
@@ -184,10 +194,10 @@
         'source-layer': 'building',
         minzoom: 13,
         paint: {
-          'fill-extrusion-height': ['coalesce', ['get', 'render_height'], 8],
+          'fill-extrusion-height': heightExpr,
           'fill-extrusion-base': ['coalesce', ['get', 'render_min_height'], 0],
           'fill-extrusion-color': [
-            'interpolate', ['linear'], ['coalesce', ['get', 'render_height'], 8],
+            'interpolate', ['linear'], heightExpr,
             0, '#d8d2c4', 20, '#c2b8a3', 50, '#8fa3bf', 120, '#4a6fa5',
           ],
           'fill-extrusion-opacity': 0.92,
@@ -416,7 +426,7 @@
       // elsewhere on screen, so test every building currently rendered.
       let best = null;
       for (const f of map.queryRenderedFeatures({ layers: ['ub-buildings'] })) {
-        const h = f.properties.render_height ?? 8, b = f.properties.render_min_height ?? 0;
+        const h = heightOf(f), b = f.properties.render_min_height ?? 0;
         for (const poly of polygonsOf(f.geometry)) {
           const ring = poly[0];
           // Rough pre-check with one elevation for the whole view
@@ -477,7 +487,7 @@
           ?? polygonsOf(f.geometry)[0];
         picked = {
           geometry: { type: 'Polygon', coordinates: poly },
-          props: { h: f.properties.render_height ?? 8, base: f.properties.render_min_height ?? 0 },
+          props: { h: heightOf(f), base: f.properties.render_min_height ?? 0 },
           lng: e.lngLat.lng, lat: e.lngLat.lat,
         };
       }

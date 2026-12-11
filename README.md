@@ -8,6 +8,7 @@ Ulaanbaatar in 3D in the browser. Static files, no build step.
 - `data/buildings.geojson`, `data/pois.geojson`: Ulaanbaatar's named buildings (~4,500) and named places like shops, offices and cafés (~9,000), exported from OpenStreetMap. The MapLibre page also shows the building names as map labels, and restaurants, cafés, fast food, pubs, bars and PC gaming centers as coloured pins with names (one show/hide button per category in the panel; click a place for cuisine and opening hours).
 - **My location**: the ◎ button under the zoom buttons centres the map on you and follows you as you move (a blue dot with an accuracy circle). The browser asks for permission first, and it works only over https or on localhost.
 - **Compass**: the needle button under the location button shows which way the map faces. Click it for a small window with **Heading** and **Tilt** sliders and quick **North up**, **Flat** and **3D** buttons; Esc or a click on the map closes it.
+- **Height fixes**: a few buildings have wrong heights in OpenStreetMap (e.g. the Shangri-La mall podium is tagged 25 floors). `HEIGHT_FIXES` in `index.html` overrides them by tile feature id (OSM way id × 10); remove an entry once the tags are fixed on openstreetmap.org.
 
 ## Refresh the OSM data
 
